@@ -2,7 +2,7 @@ import { ScanQrCode, Users } from 'lucide-react';
 import { LiveClock, LogoMark, StageDecor } from '../design/primitives';
 import { delay, tr, useNow } from '../design/hooks';
 import { QrCode } from '../components/Company/QrCode';
-import { qrTiming, useZeitQr, ZEIT_DEFAULT_URL, type ZeitQrError } from '../api/zeitQr';
+import { qrTiming, useZeitQr, type ZeitQrError } from '../api/zeitQr';
 import BrandLogoImg from '../assets/logo-oekovolt-dark.png';
 const BrandLogo = BrandLogoImg.src;
 
@@ -131,15 +131,6 @@ export default function StampQrScreen({ language }: { language: string | null })
             <p className="mx-auto mt-[1em] inline-flex items-center gap-[0.5em] rounded-full bg-white/[0.08] px-[1.1em] py-[0.45em] text-[1.1em] font-semibold text-[#aed083] ring-1 ring-white/12">
               <ScanQrCode className="size-[1.1em] shrink-0" aria-hidden /> {L(TEXT.officeRule)}
             </p>
-            {/* Verbindung: online (zeit.oekovolt.at) oder Firmennetz (lokale Adresse) */}
-            {qr.base && (
-              <p className="mt-[0.8em] text-[0.95em] text-white/45">
-                {qr.base === ZEIT_DEFAULT_URL
-                  ? tr(language, { DE: 'Verbunden über', EN: 'Connected via' })
-                  : tr(language, { DE: 'Verbunden über Firmennetz', EN: 'Connected via office network' })}{' '}
-                {qr.base.replace(/^https?:\/\//, '')}
-              </p>
-            )}
           </div>
         </section>
       </main>

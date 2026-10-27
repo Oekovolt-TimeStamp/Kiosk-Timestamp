@@ -37,6 +37,13 @@ The QR leads phones to the same address that worked. The full screen shows which
 
 Code: `src/api/zeitQr.ts` (fetching), `src/components/StampQr/schedule.ts` (time window), `src/template/StampQrScreen.tsx` (full screen), `src/components/KioskDisplayComponents/Footer.tsx` (footer).
 
+## TV in the office network (http://192.168.1.100:9000)
+- Windows task **"OEKOVOLT Kiosk NextJS"** starts `scripts/Start-Kiosk.ps1` at boot (SYSTEM, restarts on crash) and serves `./out` on port 9000.
+  Log: `logs/kiosk.log`. Stop/start: `Stop-ScheduledTask` / `Start-ScheduledTask "OEKOVOLT Kiosk NextJS"`.
+- Firewall rule **"OEKOVOLT Kiosk NextJS (TCP 9000, LAN)"** allows port 9000 from the local subnet only.
+- After code changes: `npm run build` – the running server delivers the new build immediately (no restart).
+- The TV must be in the same network as this PC (192.168.1.x); Zeiterfassung on port 3000 is also only open to the local subnet.
+
 ## What differs from the Vite version
 - `src/app/` – Next.js entry (layout with meta tags, Frappe CSRF placeholder, navy background before CSS).
   The kiosk loads client-side only (`src/app/KioskClient.tsx`, `ssr: false`), just like the SPA did.

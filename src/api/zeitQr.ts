@@ -5,8 +5,10 @@
  * Die Frappe-Zugangsdaten des Kiosk-Geräts bleiben auf dem Zeiterfassungs-Server; der TV kennt nur seinen Schlüssel.
  *
  * Einrichtung am TV (einmalig, kein neuer Build nötig) – Seite einmal so öffnen:
- *   …/?zeitKey=<DISPLAY_QR_KEY>            (optional zusätzlich &zeitUrl=<weitere Adresse>)
- * Beides landet im localStorage des TVs und wird sofort aus der Adresszeile entfernt.
+ *   …/?zeitKey=<DISPLAY_QR_KEY>&zeitTenant=AT   (bzw. DE; optional zusätzlich &zeitUrl=<weitere Adresse>)
+ * Alles landet im localStorage des TVs und wird sofort aus der Adresszeile entfernt.
+ * zeitTenant wählt die Gesellschaft (Brücke: `?tenant=`, je Mandant eigener Kiosk-Benutzer); ohne Angabe gilt
+ * NEXT_PUBLIC_ZEIT_TENANT bzw. der Standard der Brücke.
  *
  * Adressen in dieser Reihenfolge (die erste, die antwortet, gewinnt):
  *   1. online   NEXT_PUBLIC_ZEIT_URL       bzw. https://zeit.oekovolt.at
@@ -14,6 +16,11 @@
  *   3. lokal    NEXT_PUBLIC_ZEIT_LOCAL_URL bzw. http://192.168.1.100:3000  (Firmennetz)
  * Die zuletzt funktionierende Adresse wird beibehalten; ist das die lokale, wird alle 5 min erneut online geprüft.
  * Der QR-Code führt auf dieselbe Adresse (<Adresse>/m/scan?t=…) – online erreichbar → Online-Link, sonst lokaler Link.
+ *
+ * Ein Code gilt nur für EINE Buchung (Zeiterfassung, Release 20.10.2026: zweiter Scan → „qr_replayed“). Nach dem ersten
+ * Scan liefert kiosk.qr_token sofort einen neuen Code. Darum alle 2 s nachfragen (wie der Empfangsbildschirm,
+ * use-qr-consumed.ts, QR_STATE_POLL_MS = 2000) und den neuen Code sofort zeigen. `?current=<token>` erlaubt der
+ * Brücke, mit `{unchanged: true}` zu antworten, solange der Code noch gilt (kiosk_qr.state) – beides wird verstanden.
  */
 import { useSyncExternalStore } from 'react';
 
@@ -24,8 +31,11 @@ export const ZEIT_LOCAL_URL = trimUrl(process.env.NEXT_PUBLIC_ZEIT_LOCAL_URL || 
 const ONLINE_RECHECK_MS = 5 * 60 * 1000;
 /** Pro Adresse kurz warten – eine nicht erreichbare Adresse darf den Wechsel nicht blockieren */
 const ATTEMPT_TIMEOUT_MS = 5_000;
+/** Nachfrage-Takt: benutzter Code wird spätestens nach 2 s ersetzt */
+const STATE_POLL_MS = 2_000;
 const KEY_STORAGE = 'zeitQrKey';
 const URL_STORAGE = 'zeitQrUrl';
+const TENANT_STORAGE = 'zeitQrTenant';
 
 export interface ZeitQr {
   token: string;
@@ -65,7 +75,7 @@ function adoptFromUrl() {
   let changed = false;
   // neuer Schlüssel ohne zeitUrl → alte Zusatzadresse aus früheren Tests verwerfen
   if (u.searchParams.has('zeitKey') && !u.searchParams.has('zeitUrl')) u.searchParams.set('zeitUrl', '');
-  for (const [param, storage] of [['zeitKey', KEY_STORAGE], ['zeitUrl', URL_STORAGE]] as const) {
+  for (const [param, storage] of [['zeitKey', KEY_STORAGE], ['zeitUrl', URL_STORAGE], ['zeitTenant', TENANT_STORAGE]] as const) {
     const v = u.searchParams.get(param);
     if (v === null) continue;
     try {
@@ -82,7 +92,8 @@ function adoptFromUrl() {
 
 const config = () => {
   const extra = read(URL_STORAGE);
-  return { key: read(KEY_STORAGE), bases: [...new Set([ZEIT_DEFAULT_URL, ...(extra ? [trimUrl(extra)] : []), ZEIT_LOCAL_URL])] };
+  const tenant = (read(TENANT_STORAGE) || process.env.NEXT_PUBLIC_ZEIT_TENANT || '').trim().toUpperCase() || null;
+  return { key: read(KEY_STORAGE), tenant, bases: [...new Set([ZEIT_DEFAULT_URL, ...(extra ? [trimUrl(extra)] : []), ZEIT_LOCAL_URL])] };
 };
 
 /* ------------------------------------------------------------------ gemeinsamer Abruf (ein Abruf für Fußzeile + Vollbild) */
@@ -100,18 +111,26 @@ const emit = (next: ZeitQrState) => {
   listeners.forEach((l) => l());
 };
 
-type Attempt = { ok: true; data: ZeitQr } | { ok: false; error: Exclude<ZeitQrError, 'not_configured'> };
+type Attempt =
+  | { ok: true; data: ZeitQr; unchanged?: false }
+  | { ok: true; unchanged: true }
+  | { ok: false; error: Exclude<ZeitQrError, 'not_configured'> };
 
-async function fetchFrom(base: string, key: string): Promise<Attempt> {
+async function fetchFrom(base: string, key: string, tenant: string | null, current: string | null): Promise<Attempt> {
   try {
-    const res = await fetch(`${base}/api/display/qr-token`, {
+    const params = new URLSearchParams();
+    if (tenant) params.set('tenant', tenant);
+    if (current) params.set('current', current);
+    const q = params.size ? `?${params}` : '';
+    const res = await fetch(`${base}/api/display/qr-token${q}`, {
       headers: { Authorization: `Bearer ${key}` },
       cache: 'no-store',
       signal: AbortSignal.timeout(ATTEMPT_TIMEOUT_MS),
     });
     if (res.status === 401 || res.status === 404) return { ok: false, error: 'unauthorized' };
     if (!res.ok) return { ok: false, error: 'unavailable' };
-    const data = (await res.json()) as ZeitQr;
+    const data = (await res.json()) as ZeitQr & { unchanged?: boolean };
+    if (data?.unchanged) return { ok: true, unchanged: true };
     if (!data?.token) return { ok: false, error: 'unavailable' };
     // QR führt auf die Adresse, die gerade funktioniert (online bzw. Firmennetz) – wie am Empfang: <Adresse>/m/scan?t=…
     return { ok: true, data: { ...data, scan_url: `${base}/m/scan?t=${encodeURIComponent(data.token)}` } };
@@ -130,7 +149,7 @@ function order(bases: string[], now: number) {
 
 async function poll() {
   timer = null;
-  const { key, bases } = config();
+  const { key, tenant, bases } = config();
   if (!key) {
     emit({ data: null, fetchedAt: 0, error: 'not_configured', base: null });
     schedule(60_000); // Schlüssel kann jederzeit nachgetragen werden
@@ -140,12 +159,21 @@ async function poll() {
   let error: Exclude<ZeitQrError, 'not_configured'> = 'unavailable';
   for (const base of order(bases, now)) {
     if (base === bases[0]) lastOnlineTry = now;
-    const r = await fetchFrom(base, key);
+    // aktueller Code nur an die Adresse, von der er stammt – und nur solange er nicht rotiert (sonst voller Abruf)
+    const current = state.data && state.base === base && qrTiming(state, now).left > 1_500 ? state.data.token : null;
+    const r = await fetchFrom(base, key, tenant, current);
     if (r.ok) {
       lastGood = base;
-      emit({ data: r.data, fetchedAt: Date.now(), error: null, base });
-      // wie am Empfang: genau zum Wechsel neu holen
-      schedule(Math.max(2, r.data.rotate_in || 30) * 1000);
+      if (r.unchanged) {
+        if (state.error || state.base !== base) emit({ ...state, error: null, base });
+      } else if (r.data.token !== state.data?.token || state.error || state.base !== base) {
+        // neuer Code (benutzt oder Rotation) – sofort zeigen, Countdown neu
+        emit({ data: r.data, fetchedAt: Date.now(), error: null, base });
+      } else if (r.data.present !== state.data.present) {
+        // gleicher Code: Countdown nicht zurücksetzen, nur die Anwesenden aktualisieren
+        emit({ ...state, data: { ...state.data, present: r.data.present } });
+      }
+      schedule(STATE_POLL_MS);
       return;
     }
     if (r.error === 'unauthorized') error = 'unauthorized';
