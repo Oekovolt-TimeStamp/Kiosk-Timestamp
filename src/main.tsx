@@ -20,4 +20,29 @@ if ('serviceWorker' in navigator && process.env.NODE_ENV === 'production' && !pr
   }
 }
 
+/*
+ * Täglicher Neustart um 01:00 (nach dem Tageswechsel der Daten um Mitternacht):
+ * gibt den über den Tag angesammelten Arbeitsspeicher frei (weiße Seite nach Tagen Laufzeit)
+ * und lädt einen neuen Deploy. localStorage bleibt erhalten (Zeiterfassung-Schlüssel usw.).
+ * Ohne Netz wird nicht neu geladen (sonst evtl. weiße Seite) – alle 5 Min. erneut versucht.
+ */
+const DAILY_RELOAD_HOUR = 1;
+
+function msUntilNextReload() {
+  const now = new Date();
+  const next = new Date(now);
+  next.setHours(DAILY_RELOAD_HOUR, 0, 0, 0);
+  if (next <= now) next.setDate(next.getDate() + 1);
+  return next.getTime() - now.getTime();
+}
+
+function scheduleDailyReload() {
+  window.setTimeout(function tryReload() {
+    if (navigator.onLine) window.location.reload();
+    else window.setTimeout(tryReload, 5 * 60 * 1000);
+  }, msUntilNextReload());
+}
+
+scheduleDailyReload();
+
 export default App;
